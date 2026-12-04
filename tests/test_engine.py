@@ -1,6 +1,7 @@
 """Unit tests: smoothing, turn segmentation, path planner, metrics, tracker."""
 
 import numpy as np
+from pathlib import Path
 import pytest
 
 from reframe.decision.smoothing import ema, ema_with_resets, limit_velocity
@@ -219,3 +220,35 @@ def test_render_frames_cv2_roundtrip(tmp_path):
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     cap.release()
     assert n == 6
+
+
+def _retargetvid_fixture(repo: Path):
+    import numpy as np
+
+    n = 6
+    boxes = [[10, 0, 130, 360], [12, 0, 132, 360]]  # 2 frames, 120 wide
+    ann = repo / "annotations"
+    for i in range(1, n + 1):
+        d = ann / f"annotator_{i}"
+        d.mkdir(parents=True, exist_ok=True)
+        rows = [",".join(map(str, b)) for b in boxes]
+        (d / "001_1-3.txt").write_text("\n".join(rows) + "\n")
+    res = repo / "results" / "fixed"
+    res.mkdir(parents=True)
+    (res / "001_1-3.txt").write_text("\n".join(",".join(map(str, b)) for b in boxes) + "\n")
+
+
+def test_retargetvid_loader(tmp_path):
+    from reframe.eval.retargetvid import RetargetVidLoader, iou_paper_convention
+
+    a = np.array([[0.0, 0, 9, 9]])
+    assert iou_paper_convention(a, a)[0] == 1.0
+    assert iou_paper_convention(a, np.array([[10.0, 0, 19, 9]]))[0] == 0.0
+
+    repo = tmp_path / "RetargetVid"
+    (repo / "annotations").mkdir(parents=True)
+    _retargetvid_fixture(repo)
+    loader = RetargetVidLoader(repo)
+    s = loader.score_run("fixed", "1-3")
+    assert s["n_videos"] == 1 and s["n_missing"] == 199
+    assert s["mean_iou"] == 1.0

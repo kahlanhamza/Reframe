@@ -49,6 +49,28 @@ The critical rule: **stages 1–2 are cache-only.** The decision layer
    (N, 4) array.
 3. **Every bad output** the engine produces becomes a new eval case.
 
+## Validated eval harness (RetargetVid)
+
+`src/reframe/eval/retargetvid.py` implements the official RetargetVid
+protocol (per-frame IoU with the +1 pixel convention, averaged over frames,
+videos, and all 6 annotators). Validation: scoring the shipped
+`smartvidcrop` results reproduces the paper's published numbers exactly
+(49.9% at 1:3, 71.4% at 3:1).
+
+    git clone --depth 1 https://github.com/bmezaris/RetargetVid data/RetargetVid
+    PYTHONPATH=src python3 scripts/eval_retargetvid.py --gen-center-crop
+
+Current leaderboard (200 videos):
+
+| run            | 1:3 (portrait) | 3:1 (landscape) |
+|----------------|---------------:|----------------:|
+| smartvidcrop   | 49.9%          | 71.4%           |
+| center-crop    | 45.0%          | 75.4%           |
+
+Reading: smart cropping earns its keep at narrow portrait ratios (+4.9 IoU
+over center-crop) and loses at landscape — exactly why the 9:16 wedge is
+the right target.
+
 ## Baseline path (week 1)
 
 LargestFaceScorer + path planner already beats center-crop. Then:

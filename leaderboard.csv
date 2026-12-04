@@ -1,0 +1,5 @@
+run,ar,mean_iou,n_videos,notes
+smartvidcrop,1-3,0.4994,200,published ICIP settings (reference)
+center-crop,1-3,0.4503,200,
+center-crop,3-1,0.7541,200,
+smartvidcrop,3-1,0.7143,200,published ICIP settings (reference)
