@@ -3,30 +3,44 @@
 #
 # Kaggle setup:
 # 1. Upload your eval source clips as a private Dataset, e.g. `youruser/eval-clips`
-#    (clips live under /kaggle/input/eval-clips/).
-# 2. Enable GPU (T4 x2 is fine) + Internet in the notebook settings.
+#    (clips land under /kaggle/input/datasets/youruser/eval-clips/ — Kaggle
+#    auto-unzips uploads and mounts datasets at /kaggle/input/datasets/<user>/<slug>/).
 # 3. Run top to bottom; outputs land in /kaggle/working/stage1_tracks.
 # 4. "Save Version" -> output becomes a Dataset you reference in later stages.
 #
 # GPU budget: ~2-6 s of GPU per minute of video at 720p. Run once per corpus
 # version; every later iteration reuses the cached npz files.
 
-# %% (cell 1) — install
-# !pip -q install scenedetect insightface onnxruntime-gpu
+# %% (cell 1) — install + engine loader
+# !pip -q install scenedetect insightface onnxruntime-gpu yt-dlp
+#
+# NOTE on Kaggle dataset mounting (verified empirically):
+#   - Datasets auto-UNZIP on upload; do not expect a .zip file.
+#   - Path layout: /kaggle/input/datasets/<user>/<slug>/<contents>
+#     e.g. the reframe-engine dataset's src/ lands at
+#     /kaggle/input/datasets/youruser/reframe-engine/src
+#   - Mounting can lag a few seconds after kernel start: retry.
 
-import sys, shutil
+import sys, time
 from pathlib import Path
 
-sys.path.insert(0, "/kaggle/working/code/src")
+def load_engine(slug="reframe-engine", retries=12, wait=15):
+    for _ in range(retries):
+        hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}/src"))
+        if hits:
+            sys.path.insert(0, str(hits[0]))
+            import reframe
+            print("engine code loaded from", hits[0])
+            return
+        print("dataset not mounted yet, retrying in %ds..." % wait)
+        time.sleep(wait)
+    raise RuntimeError(f"{slug} dataset not found in /kaggle/input/datasets")
+
+load_engine()
 
 INPUT_DIR = Path("/kaggle/input/eval-clips")
 OUT_DIR = Path("/kaggle/working/stage1_tracks")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
-
-# If you pushed this repo as a Kaggle Dataset `youruser/reframe-engine`:
-src = Path("/kaggle/input/reframe-engine")
-if src.exists():
-    shutil.copytree(src, "/kaggle/working/code", dirs_exist_ok=True)
 
 # %% (cell 2) — shot detection (CPU) with PySceneDetect
 import numpy as np

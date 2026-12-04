@@ -6,12 +6,31 @@
 # times per week for free, then re-score in stage 4.
 
 # %% (cell 1)
-import sys
+# Datasets auto-unzip and mount at /kaggle/input/datasets/<user>/<slug>/.
+import sys, time
 from pathlib import Path
 
-sys.path.insert(0, "/kaggle/working/code/src")
+def load_engine(slug="reframe-engine", retries=12, wait=15):
+    for _ in range(retries):
+        hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}/src"))
+        if hits:
+            sys.path.insert(0, str(hits[0]))
+            import reframe
+            print("engine code loaded from", hits[0])
+            return
+        print("dataset not mounted yet, retrying in %ds..." % wait)
+        time.sleep(wait)
+    raise RuntimeError(f"{slug} dataset not found in /kaggle/input/datasets")
 
-IN_DIR = Path("/kaggle/input/stage2-asd")
+load_engine()
+
+def input_dir(slug):
+    hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}"))
+    if not hits:
+        raise RuntimeError(f"input dataset {slug} not found in /kaggle/input/datasets")
+    return hits[0]
+
+IN_DIR = input_dir("stage2-asd")
 OUT_DIR = Path("/kaggle/working/stage3_paths")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 

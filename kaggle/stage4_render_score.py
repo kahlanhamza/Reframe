@@ -6,17 +6,35 @@
 # emitting the leaderboard.
 
 # %% (cell 1)
-import subprocess
-import sys
+# Datasets auto-unzip and mount at /kaggle/input/datasets/<user>/<slug>/.
+import subprocess, sys, time
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, "/kaggle/working/code/src")
+def load_engine(slug="reframe-engine", retries=12, wait=15):
+    for _ in range(retries):
+        hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}/src"))
+        if hits:
+            sys.path.insert(0, str(hits[0]))
+            import reframe
+            print("engine code loaded from", hits[0])
+            return
+        print("dataset not mounted yet, retrying in %ds..." % wait)
+        time.sleep(wait)
+    raise RuntimeError(f"{slug} dataset not found in /kaggle/input/datasets")
 
-CLIPS_DIR = Path("/kaggle/input/eval-clips")
-PATHS_DIR = Path("/kaggle/input/stage3-paths")
-GT_DIR = Path("/kaggle/input/eval-ground-truth")   # (N,4) crop boxes per clip, npz
+load_engine()
+
+def input_dir(slug):
+    hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}"))
+    if not hits:
+        raise RuntimeError(f"input dataset {slug} not found in /kaggle/input/datasets")
+    return hits[0]
+
+CLIPS_DIR = input_dir("eval-clips")
+PATHS_DIR = input_dir("stage3-paths")
+GT_DIR = input_dir("eval-ground-truth")   # (N,4) crop boxes per clip, npz
 RENDER_DIR = Path("/kaggle/working/stage4_renders")
 RENDER_DIR.mkdir(parents=True, exist_ok=True)
 

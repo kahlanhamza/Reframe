@@ -17,12 +17,33 @@
 #   4. Write per-frame scores; interpolate over gaps in the track.
 
 # %% (cell 1)
-import sys
+# Datasets auto-unzip and mount at /kaggle/input/datasets/<user>/<slug>/.
+import sys, time
 from pathlib import Path
 
-sys.path.insert(0, "/kaggle/working/code/src")
+def load_engine(slug="reframe-engine", retries=12, wait=15):
+    for _ in range(retries):
+        hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}/src"))
+        if hits:
+            sys.path.insert(0, str(hits[0]))
+            import reframe
+            print("engine code loaded from", hits[0])
+            return
+        print("dataset not mounted yet, retrying in %ds..." % wait)
+        time.sleep(wait)
+    raise RuntimeError(f"{slug} dataset not found in /kaggle/input/datasets")
 
-IN_DIR = Path("/kaggle/input/stage1-tracks")      # stage-1 output as a Dataset
+load_engine()
+
+# Stage-1 outputs are attached as a Dataset (e.g. youruser/stage1-tracks);
+# resolve the actual mount dir since it sits under /kaggle/input/datasets/<user>/<slug>/.
+def input_dir(slug):
+    hits = list(Path("/kaggle/input/datasets").glob(f"*/{slug}"))
+    if not hits:
+        raise RuntimeError(f"input dataset {slug} not found in /kaggle/input/datasets")
+    return hits[0]
+
+IN_DIR = input_dir("stage1-tracks")
 OUT_DIR = Path("/kaggle/working/stage2_asd")
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
