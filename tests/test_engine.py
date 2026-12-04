@@ -195,3 +195,27 @@ def test_crop_path_roundtrip(tmp_path):
     save_crop_path(c, f)
     d = load_crop_path(f)
     assert np.allclose(d.frames, c.frames) and d.target_w == 100
+
+
+def test_render_frames_cv2_roundtrip(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    from reframe.render.crop_renderer import render_frames_cv2
+
+    src = tmp_path / "in.avi"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    assert w.isOpened()
+    for i in range(6):
+        frame = np.zeros((48, 64, 3), np.uint8)
+        frame[:, :, i % 3] = 255
+        w.write(frame)
+    w.release()
+
+    frames = np.stack([np.array([8.0, 4.0, 40.0, 28.0])] * 6)
+    crop = CropPath(frames=frames, target_w=32, target_h=24)
+    out = render_frames_cv2(src, crop, tmp_path / "out.avi", fps=10.0)
+    assert out.exists()
+
+    cap = cv2.VideoCapture(str(out))
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    cap.release()
+    assert n == 6

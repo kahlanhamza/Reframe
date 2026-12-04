@@ -56,3 +56,59 @@ def windows_to_crop_exprs(frames: np.ndarray) -> list[tuple[int, int, int, int]]
         y = int(round(y1))
         out.append((x, y, w, h))
     return out
+
+
+def render_frames_cv2(
+    video_path: Path,
+    crop: CropPath,
+    out_path: Path,
+    fps: float,
+    fourcc: str = "mp4v",
+) -> Path:
+    """Render per-frame crops with OpenCV (CPU, no ffmpeg dependency).
+
+    Crop windows are quantized with windows_to_crop_exprs (even dims) and the
+    crop region is clipped to frame bounds. Output resolution equals the
+    window size per frame only when constant; to keep encoder-simple constant
+    dims, all windows are resized to the modal (w, h).
+    """
+    import cv2
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    windows = windows_to_crop_exprs(crop.frames)
+    widths = [w for _, _, w, _ in windows]
+    heights = [h for _, _, _, h in windows]
+    sizes = list(zip(widths, heights))
+    out_w, out_h = max(set(sizes), key=sizes.count)
+
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise IOError(f"cannot open video: {video_path}")
+    writer = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*fourcc),
+                             fps, (out_w, out_h))
+    if not writer.isOpened():
+        cap.release()
+        raise IOError(f"cannot open writer: {out_path}")
+
+    frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    i = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok or i >= len(windows):
+            break
+        x, y, w, h = windows[i]
+        x0 = min(max(x, 0), frame_w - 1)
+        y0 = min(max(y, 0), frame_h - 1)
+        x1 = min(max(x + w, x0 + 1), frame_w)
+        y1 = min(max(y + h, y0 + 1), frame_h)
+        tile = frame[y0:y1, x0:x1]
+        if tile.shape[1] != out_w or tile.shape[0] != out_h:
+            tile = cv2.resize(tile, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        writer.write(tile)
+        i += 1
+    cap.release()
+    writer.release()
+    if i < len(windows):
+        raise IOError(f"video ended early: rendered {i}/{len(windows)} frames")
+    return out_path
