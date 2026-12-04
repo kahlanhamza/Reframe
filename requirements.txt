@@ -1,0 +1,9 @@
+# Core (CPU decision layer + tests) — installable anywhere
+numpy>=1.26
+pytest>=8.0
+
+# Kaggle stage 1-2 (GPU notebooks) — uncomment there
+# scenedetect>=0.6
+# insightface>=0.7
+# onnxruntime-gpu
+# opencv-python-headless>=4.9
