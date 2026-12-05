@@ -35,6 +35,10 @@ class PathPlannerConfig:
     max_accel: float = 0.004
     # Proportional gain of the follow controller (per frame).
     follow_kp: float = 0.10
+    # Span the full short side of the frame (benchmark convention: 1:3 crops
+    # are full-height 120x360, so only position is optimized). When False the
+    # crop is zoomed to the speaker's face (production 9:16 behaviour).
+    fill_short_side: bool = False
 
 
 def _shot_masks(perception: VideoPerception) -> tuple[list[tuple[int, int]], np.ndarray]:
@@ -89,6 +93,8 @@ def plan_crop_path(perception: VideoPerception, cfg: PathPlannerConfig | None = 
         cy = y1 + cfg.headroom * crop_h + (face_h / 2.0)
         centers[f] = (cx, cy)
         sizes[f] = crop_h
+        if cfg.fill_short_side:
+            sizes[f] = H if cfg.target_ratio <= 1.0 else min(W / cfg.target_ratio, H)
 
     spans, reset = _shot_masks(perception)
 
