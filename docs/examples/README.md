@@ -12,5 +12,10 @@ the three 9:16 multi-speaker layouts:
 `track0_*` is from the opening anchor segment; `track3_*` is from the
 correspondent segment after the ~18s speaker handoff detected by LoCoNet.
 
-Source note: the input clip is a compressed 2015 archive.org news video, so
-the faces are soft — that is source resolution, not the renderer.
+**Important:** the original `track0_*`/`track3_*` stack/pip renders contain
+engine defects (a statue false positive as second speaker, the same anchor
+duplicated across bands, and up-to-41x digital zoom blur). Read
+[`../EXAMPLES_FINDINGS.md`](../EXAMPLES_FINDINGS.md) for the forensic
+details. The `*_fixed.png` frames show the corrected behaviour; see also
+`track1_statue_false_positive.png` (annotated detection boxes exposing the
+framed-photo false positive that became the fake second speaker).

@@ -1,0 +1,51 @@
+# Example-frames forensics: why the first stack/PiP renders were wrong
+
+The first published multi-speaker examples (`track0_*`, `track3_*`) were
+rendered from a forced stack/PiP demo on an 80s news clip
+(`ia_nratv_nr_150212_news_cc_sarahrumpf`, 720x404, 3 shots, ONE anchor).
+Visual inspection plus the perception npz exposed **three real engine
+defects**, all now fixed with regression tests:
+
+## 1. A framed statue was treated as a second speaker
+
+- SCRFD produced track 1: a **21x25 px** box on a framed bust photo behind
+  the anchor (false positive, 2.9% of frame width).
+- The forced-demo code picked its "second speaker" as *the first track with
+  a different ID* - no size, presence or identity check -> the statue filled
+  a full band / PiP card, upscaled ~16x into blur.
+- **Fix**: `LayoutConfig.min_track_width_frac = 0.035` - tiny detections can
+  never drive or co-star in a layout; the forced demo now only picks
+  co-present partners (present >=50% of the segment, width >=3.5% frame,
+  non-trivial speech mass).
+
+## 2. The same person appeared in both bands
+
+- The clip is three shots of the same anchor: track 0 (0-17s), track 3
+  (17-43s), track 4 (43-80s) - the tracker re-IDs faces at cuts.
+- At t=24s the forced demo paired track 3 with **absent** track 0, and the
+  renderer froze track 0's last live crop -> the anchor appeared twice, one
+  copy 7 seconds stale.
+- **Fix** (three layers): (a) `_pair_iou` guard in `plan_layout` - two
+  tracks whose boxes overlap (mean IoU > 0.3) are the same person, never
+  two speakers; (b) forced-demo partners must be co-present; (c)
+  `LayoutRenderConfig.freeze_max_frames = 24` (~0.8s) - after that an empty
+  band shows the blurred backdrop, not a stale face.
+
+## 3. 41x digital zoom mush
+
+- The middle shot is a wide studio shot: the anchor's face is only
+  **37x47 px**. The solo crop zoomed it to 1080x1920 (~41x) - "blurry face"
+  was not source compression, it was zoom blindness.
+- **Fix**: `PathPlannerConfig.min_crop_px` (planner) and
+  `LayoutRenderConfig.max_upscale = 4.0` (renderer) - crop windows can
+  never be tighter than output_height / 4 in source pixels.
+
+## After the fixes
+
+- Auto layout on the same clip: all-solo (correct - one visible speaker per
+  shot), see `plan_layout` segments in the kernel log.
+- Forced stack at t=24s (`track3_stacked_fixed.png`): anchor on top, the
+  "ON THE PHONE: Sarah Rumpf" call graphic below - the actual second
+  participant. No statue, no duplicate.
+- Real stack/PiP demos need a genuine two-person clip (podcast/interview
+  excerpt); this news piece has none.

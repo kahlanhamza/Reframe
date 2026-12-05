@@ -1,3 +1,5 @@
+import pytest
+
 import numpy as np
 
 from reframe.decision.layout_planner import (
@@ -18,8 +20,8 @@ def _perception(n, tracks_scores):
                            speaker_scores=scores)
 
 
-def _boxes_span(n, frames):
-    boxes = {f: (100.0, 100.0, 200.0, 200.0) for f in range(n) if f in set(frames)}
+def _boxes_span(n, frames, x=100.0, y=100.0):
+    boxes = {f: (x, y, x + 100.0, y + 100.0) for f in range(n) if f in set(frames)}
     return boxes
 
 
@@ -39,8 +41,8 @@ def test_stack_when_speakers_overlap():
     n = 200
     both = np.ones(n)
     p = _perception(n, [
-        (0, _boxes_span(n, range(n)), both),
-        (1, _boxes_span(n, range(n)), both * 0.9),
+        (0, _boxes_span(n, range(n), x=100.0), both),
+        (1, _boxes_span(n, range(n), x=600.0), both * 0.9),
     ])
     segs = plan_layout(p)
     assert all(s.mode == "stack" and s.tracks == [0, 1] for s in segs)
@@ -49,8 +51,8 @@ def test_stack_when_speakers_overlap():
 def test_pip_for_quiet_secondary():
     n = 200
     p = _perception(n, [
-        (0, _boxes_span(n, range(n)), np.ones(n)),
-        (1, _boxes_span(n, range(n)), np.ones(n) * 0.2),
+        (0, _boxes_span(n, range(n), x=100.0), np.ones(n)),
+        (1, _boxes_span(n, range(n), x=600.0), np.ones(n) * 0.2),
     ])
     segs = plan_layout(p)
     assert all(s.mode == "pip" and s.tracks == [0, 1] for s in segs)
@@ -92,3 +94,135 @@ def test_pip_rect_top_left_and_inside():
     assert (x, y) == (28, 28)
     assert x + w < 1080 // 2
     assert y + h < 1920
+
+
+# ---- regressions for the "weird examples" findings ----
+
+def _tiny_boxes(n, frames, x=1000.0):
+    """A 25px-wide box (1.95% of a 1280-wide frame): below min_track_width_frac."""
+    return {f: (x, 100.0, x + 25.0, 125.0) for f in range(n) if f in set(frames)}
+
+
+def test_tiny_false_positive_never_costars():
+    """A framed photo / statue detection (tiny box, plausible score) must never
+    become a stack/pip partner or primary -- this produced the 'second speaker
+    statue' band in the published examples."""
+    n = 200
+    p = _perception(n, [
+        (0, _boxes_span(n, range(n)), np.ones(n)),
+        (1, _tiny_boxes(n, range(n)), np.ones(n) * 0.9),
+    ])
+    segs = plan_layout(p)
+    assert all(s.mode == "solo" for s in segs)
+    assert all(s.tracks in ([0], []) for s in segs)
+
+
+def test_all_tiny_tracks_fall_back_to_empty_solo():
+    n = 100
+    p = _perception(n, [
+        (0, _tiny_boxes(n, range(n)), np.ones(n)),
+    ])
+    segs = plan_layout(p)
+    assert segs == [LayoutSegment(0, n, "solo", [])]
+
+
+def test_min_crop_px_upscale_guard():
+    """min_crop_px must clamp the zoom: a 47px face in a 404p frame must not
+    yield a 40x digital zoom (the 'blurry mush' in the published examples)."""
+    from reframe.decision.path_planner import PathPlannerConfig, plan_crop_path
+
+    n = 60
+    boxes = {f: (100.0, 300.0, 147.0, 347.0) for f in range(n)}  # 47px face
+    p = VideoPerception(video_id="v", fps=25.0, width=720, height=404,
+                        n_frames=n, shots=[Shot(0, n)],
+                        tracks=[FaceTrack(track_id=0, boxes=boxes)],
+                        speaker_scores={0: np.ones(n)})
+    cfg = PathPlannerConfig(target_ratio=9 / 16, min_crop_px=480)
+    crop = plan_crop_path(p, cfg)
+    hs = crop.frames[:, 3] - crop.frames[:, 1]
+    assert np.all(hs >= min(480, 404) - 1e-6), f"crop too tight: {hs.min():.1f}px"
+    # 404p source: guard clamps to full height -> zoom capped at ~1x
+    assert np.allclose(hs, 404.0)
+
+
+def test_renderer_freeze_cap(tmp_path):
+    """After freeze_max_frames of absence a band must show the blurred
+    backdrop, not a stale face from seconds ago."""
+    cv2 = pytest.importorskip("cv2")
+    from reframe.render.layout_renderer import LayoutRenderConfig, render_layout
+    from reframe.decision.layout_planner import LayoutSegment
+
+    n = 60
+    src = tmp_path / "in.avi"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    assert w.isOpened()
+    for i in range(n):
+        frame = np.full((48, 64, 3), 40, np.uint8)
+        frame[10:38, 20:44] = (0, 0, 255)  # static "subject" region
+        w.write(frame)
+    w.release()
+
+    # track 0 visible frames 0-29 only; track 1 present whole video
+    boxes0 = {f: (20.0, 10.0, 44.0, 38.0) for f in range(30)}
+    boxes1 = {f: (20.0, 10.0, 44.0, 38.0) for f in range(n)}
+    p = VideoPerception(video_id="v", fps=10.0, width=64, height=48,
+                        n_frames=n, shots=[Shot(0, n)],
+                        tracks=[FaceTrack(track_id=0, boxes=boxes0),
+                                FaceTrack(track_id=1, boxes=boxes1)],
+                        speaker_scores={0: np.ones(n), 1: np.ones(n) * 0.5})
+    segs = [LayoutSegment(0, n, "stack", [1, 0])]
+    cfg = LayoutRenderConfig(out_w=108, out_h=192, freeze_max_frames=5)
+    out = render_layout(src, p, segs, tmp_path / "out.avi", fps=10.0, cfg=cfg)
+    assert out.exists()
+
+    cap = cv2.VideoCapture(str(out))
+    frames = []
+    while True:
+        ok, img = cap.read()
+        if not ok:
+            break
+        frames.append(img)
+    cap.release()
+    assert len(frames) == n
+    # Band geometry: usable = 192*0.82 = 157, band_h = (157-10)//2 = 73;
+    # band0 rows 0:73 (track1, always present), band1 rows 83:156 (track0).
+    band1 = slice(83, 156)
+    # track0 is present frames 0-29. Frame 45 (absent 15 > freeze_max_frames=5)
+    # must show the darkened blurred backdrop, not a stale crop.
+    late = frames[45][band1, :, :].astype(float)
+    early = frames[20][band1, :, :].astype(float)
+    assert np.abs(late - early).mean() > 1.0, "stale frozen band never released"
+    # Frame 32 (absent 2 frames <= 5): still within freeze window -> unchanged
+    near = frames[32][band1, :, :].astype(float)
+    assert np.abs(near - frames[29][band1, :, :].astype(float)).mean() < 1.0
+
+
+def test_same_person_new_id_after_cut_never_stacks():
+    """One face that jumps ID at a shot cut (same pixels, new track id) must
+    never be treated as two speakers -- this duplicated the anchor in the
+    published track3_stacked example."""
+    n = 200
+    # Track 1: same box position as track 0 for frames 100-199 (re-detected
+    # face after a cut), higher score in the second half.
+    boxes1 = {f: (100.0, 100.0, 200.0, 200.0) for f in range(100, 200)}
+    p = _perception(n, [
+        (0, _boxes_span(n, range(100)), np.concatenate([np.ones(100), np.zeros(100)])),
+        (1, boxes1, np.concatenate([np.zeros(100), np.ones(100) * 0.9])),
+    ])
+    segs = plan_layout(p)
+    assert all(s.mode == "solo" for s in segs), f"got {[(s.mode, s.tracks) for s in segs]}"
+    # The two segments must each feature exactly one track
+    assert [s.tracks for s in segs] == [[0], [1]]
+
+
+def test_genuinely_distinct_speakers_still_stack():
+    """Sanity: the overlap guard must not kill real two-person interviews."""
+    n = 200
+    # Track 1 is at a different position (left third vs middle)
+    boxes1 = {f: (10.0, 100.0, 110.0, 200.0) for f in range(n)}
+    p = _perception(n, [
+        (0, _boxes_span(n, range(n)), np.ones(n)),
+        (1, boxes1, np.ones(n) * 0.9),
+    ])
+    segs = plan_layout(p)
+    assert all(s.mode == "stack" and s.tracks == [0, 1] for s in segs)

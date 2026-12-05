@@ -288,13 +288,66 @@ try:
     except Exception as e:
         print("layout render failed:", e)
 
-    # forced-mode renders for side-by-side comparison
+    # forced-mode renders for side-by-side comparison. The secondary must be
+    # a REAL co-present track over the segment (present >=50% of frames,
+    # median width >= 3.5% of frame) -- never the first arbitrary track,
+    # which can be a photo/statue false positive or a long-gone face.
+    import numpy as np
+    def _pair_iou(ta, tb, s, e):
+        a = ta.boxes_array(n)[s:e]; b = tb.boxes_array(n)[s:e]
+        ok = (~np.isnan(a).any(axis=1)) & (~np.isnan(b).any(axis=1))
+        if not ok.any():
+            return 0.0
+        ix1 = np.maximum(a[ok, 0], b[ok, 0]); iy1 = np.maximum(a[ok, 1], b[ok, 1])
+        ix2 = np.minimum(a[ok, 2], b[ok, 2]); iy2 = np.minimum(a[ok, 3], b[ok, 3])
+        inter = np.clip(ix2 - ix1, 0, None) * np.clip(iy2 - iy1, 0, None)
+        union = (a[ok, 2] - a[ok, 0]) * (a[ok, 3] - a[ok, 1]) + \
+                (b[ok, 2] - b[ok, 0]) * (b[ok, 3] - b[ok, 1]) - inter
+        return float((inter / np.maximum(union, 1e-6)).mean())
+
+    def _best_coprimary(prim_tid, s, e):
+        prim = next((t for t in perc.tracks if t.track_id == prim_tid), None)
+        best, best_w = None, 0.0
+        for t in perc.tracks:
+            if t.track_id == prim_tid:
+                continue
+            arr = t.boxes_array(n)
+            seg = arr[s:e]
+            pres = ~np.isnan(seg).any(axis=1)
+            if pres.mean() < 0.5:
+                continue
+            widths = seg[pres][:, 2] - seg[pres][:, 0]
+            med_w = float(np.median(widths))
+            if med_w < 0.035 * perc.width:
+                continue
+            if prim is not None and _pair_iou(prim, t, s, e) > 0.3:
+                continue  # same person re-tracked, not a second speaker
+            sc = loco_scores.get(t.track_id)
+            if sc is not None and float(np.mean(sc[s:e])) < 0.02:
+                continue  # co-present but never speaks (statue, bystander)
+            if med_w > best_w:
+                best, best_w = t.track_id, med_w
+        return best
     for mode in ("stack", "pip"):
         forced = []
+        skipped = []
         for s in segs:
-            tracks = s.tracks if len(s.tracks) >= 2 else                 [s.tracks[0] if s.tracks else None] + [t.track_id for t in perc.tracks if t.track_id != (s.tracks[0] if s.tracks else -1)][:1]
-            tracks = [t for t in tracks if t is not None][:2]
+            if len(s.tracks) >= 2:
+                tracks = s.tracks[:2]
+            else:
+                prim = s.tracks[0] if s.tracks else None
+                sec = _best_coprimary(prim, s.start, s.end) if prim is not None else None
+                if sec is None:
+                    skipped.append(s)
+                    continue
+                tracks = [prim, sec]
             forced.append(type(s)(s.start, s.end, mode, tracks))
+        if skipped:
+            print(f"forced {mode}: {len(skipped)}/{len(segs)} segments skipped "
+                  f"(no eligible co-present secondary)")
+        if not forced:
+            print(f"forced {mode}: no eligible segments, not rendered")
+            continue
         try:
             render_layout(vpath, perc, forced, OUT / f"{vpath.stem}_layout_{mode}.mp4",
                           fps=fps, cfg=LayoutRenderConfig())
@@ -312,7 +365,9 @@ try:
                                  n_frames=n, shots=list(perc.shots),
                                  tracks=list(perc.tracks))
             pp.speaker_scores = scorer.score(perc)
-        cfg = PathPlannerConfig(target_ratio=ratio)
+        # Upscale guard: output is ~1080x1920 at playback; never zoom a crop
+        # window tighter than 480 source pixels tall (4x).
+        cfg = PathPlannerConfig(target_ratio=ratio, min_crop_px=480)
         crop = plan_crop_path(pp, cfg)
         (OUT / f"{vpath.stem}_crop_{name}.txt").write_text(
             "\n".join(f"{x1:.1f},{y1:.1f},{x2:.1f},{y2:.1f}" for x1, y1, x2, y2 in crop.frames) + "\n")

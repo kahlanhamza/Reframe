@@ -41,6 +41,14 @@ class LayoutRenderConfig:
     pip_radius: int = 32
     # Darken the blurred backdrop so bands/cards pop.
     backdrop_dim: float = 0.55
+    # When a band/card's speaker disappears, keep the last live crop for at
+    # most this many frames; after that show the blurred backdrop instead of
+    # a stale face of someone who left the shot.
+    freeze_max_frames: int = 24
+    # Never digitally zoom tighter than 1/max_upscale of the output height
+    # (e.g. 4x on a 1080x1920 canvas -> crop windows stay >= 480px tall in
+    # source pixels). Prevents mush from tiny faces / low-res sources.
+    max_upscale: float = 4.0
 
 
 def perception_for_track(p: VideoPerception, track_id: int) -> VideoPerception:
@@ -61,10 +69,11 @@ def perception_for_track(p: VideoPerception, track_id: int) -> VideoPerception:
 
 
 def _plan_track_path(
-    p: VideoPerception, track_id: int, ratio: float
+    p: VideoPerception, track_id: int, ratio: float, min_crop_px: int = 0
 ) -> CropPath:
     sub = perception_for_track(p, track_id)
-    cfg = PathPlannerConfig(target_ratio=ratio, min_crop_frac=0.30)
+    cfg = PathPlannerConfig(target_ratio=ratio, min_crop_frac=0.30,
+                            min_crop_px=min_crop_px)
     return plan_crop_path(sub, cfg)
 
 
@@ -130,6 +139,12 @@ def render_layout(
     band_ratio = bands[0][2] / bands[0][3]
     main_ratio = cfg.out_w / cfg.out_h
     pip_x, pip_y, pip_w, pip_h = pip_rect(cfg)
+    # Upscale guard per usage: minimum crop size in source pixels.
+    px_by_ratio = {
+        main_ratio: int(cfg.out_h / cfg.max_upscale),
+        band_ratio: int(bands[0][3] / cfg.max_upscale),
+        pip_w / pip_h: int(pip_h / cfg.max_upscale),
+    }
 
     # One crop path per (track, aspect) actually used by the segments.
     needed: dict[tuple[int, float], CropPath] = {}
@@ -147,7 +162,8 @@ def render_layout(
                 needed.setdefault((seg.tracks[1], pip_w / pip_h), None)
     paths: dict[tuple[int, float], CropPath] = {}
     for tid, ratio in needed:
-        paths[(tid, ratio)] = _plan_track_path(perception, tid, ratio)
+        paths[(tid, ratio)] = _plan_track_path(
+            perception, tid, ratio, px_by_ratio.get(ratio, 0))
 
     presence = {
         t.track_id: (~np.isnan(t.boxes_array(n)).any(axis=1))
@@ -163,7 +179,9 @@ def render_layout(
 
     seg_idx = 0
     last_band: dict[int, np.ndarray] = {}
+    last_seen: dict[int, int] = {}
     last_pip: np.ndarray | None = None
+    last_pip_seen: int = -10**9
     f = 0
     while f < n:
         ok, frame = cap.read()
@@ -192,7 +210,8 @@ def render_layout(
                     band = cv2.resize(
                         _crop_at(paths[(tid, band_ratio)], f, frame), (w, h))
                     last_band[tid] = band
-                elif tid in last_band:
+                    last_seen[tid] = f
+                elif tid in last_band and f - last_seen.get(tid, 0) <= cfg.freeze_max_frames:
                     band = last_band[tid]
                 else:
                     band = backdrop[y:y + h, x:x + w]
@@ -208,7 +227,8 @@ def render_layout(
                     card = cv2.resize(
                         _crop_at(paths[(tid2, pip_w / pip_h)], f, frame), (w, h))
                     last_pip = card
-                elif last_pip is not None:
+                    last_pip_seen = f
+                elif last_pip is not None and f - last_pip_seen <= cfg.freeze_max_frames:
                     card = last_pip
                 else:
                     card = cv2.GaussianBlur(

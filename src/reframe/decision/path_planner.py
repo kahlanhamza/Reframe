@@ -27,6 +27,10 @@ class PathPlannerConfig:
     face_target_frac: float = 0.45
     # Never crop tighter than this fraction of the source frame height.
     min_crop_frac: float = 0.35
+    # Never crop tighter than this many source pixels (upscale guard: the
+    # renderer blows the crop up to the output height, so a 40px crop on a
+    # 404p source becomes a 48x digital zoom). 0 disables the guard.
+    min_crop_px: int = 0
     # Fraction of the crop height kept as headroom above the face top.
     headroom: float = 0.12
     # Camera dynamics, as fractions of frame dimensions per frame.
@@ -100,6 +104,8 @@ def plan_crop_path(perception: VideoPerception, cfg: PathPlannerConfig | None = 
         face_h = min(face_h, H * 0.9)
         crop_h = min(H, face_h / cfg.face_target_frac)
         crop_h = max(crop_h, H * cfg.min_crop_frac)
+        if cfg.min_crop_px > 0:
+            crop_h = max(crop_h, min(float(cfg.min_crop_px), float(H)))
         crop_w = min(W, crop_h * cfg.target_ratio)
         crop_h = min(H, crop_w / cfg.target_ratio)
 

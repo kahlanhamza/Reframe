@@ -49,6 +49,44 @@ class LayoutConfig:
     # Primary speech-mass floor; below it the block falls back to solo with
     # no speaker (center crop downstream).
     min_primary_score: float = 0.05
+    # Tracks whose median box width is below this fraction of the frame width
+    # are never layout candidates (false positives on photos/statues, inset
+    # graphics): upscaling them produces mush.
+    min_track_width_frac: float = 0.035
+    # Two tracks whose boxes overlap more than this mean IoU over a block are
+    # the SAME person (identity switch after a cut), never two speakers.
+    max_same_person_iou: float = 0.3
+
+
+def _track_width_frac(track: object, n: int, frame_width: int) -> float:
+    """Median box width as a fraction of the frame width (0 if never present)."""
+    arr = track.boxes_array(n)
+    present = ~np.isnan(arr).any(axis=1)
+    if not present.any():
+        return 0.0
+    widths = arr[present][:, 2] - arr[present][:, 0]
+    return float(np.median(widths)) / max(float(frame_width), 1.0)
+
+
+def _pair_iou(
+    t_a: object, t_b: object, n: int, start: int, end: int
+) -> float:
+    """Mean IoU between two tracks over [start, end); 0 if never co-present."""
+    a = t_a.boxes_array(n)[start:end]
+    b = t_b.boxes_array(n)[start:end]
+    ok = (~np.isnan(a).any(axis=1)) & (~np.isnan(b).any(axis=1))
+    if not ok.any():
+        return 0.0
+    ax1, ay1, ax2, ay2 = a[ok, 0], a[ok, 1], a[ok, 2], a[ok, 3]
+    bx1, by1, bx2, by2 = b[ok, 0], b[ok, 1], b[ok, 2], b[ok, 3]
+    ix1, iy1 = np.maximum(ax1, bx1), np.maximum(ay1, by1)
+    ix2, iy2 = np.minimum(ax2, bx2), np.minimum(ay2, by2)
+    iw = np.clip(ix2 - ix1, 0, None)
+    ih = np.clip(iy2 - iy1, 0, None)
+    inter = iw * ih
+    union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
+    union = np.maximum(union, 1e-6)
+    return float((inter / union).mean())
 
 
 def _block_stats(
@@ -77,10 +115,25 @@ def plan_layout(
     if n == 0 or not perception.tracks:
         return [LayoutSegment(0, max(n, 0), "solo", [])] if n else []
 
+    # Reject tiny detections (photos, statues, inset graphics) up front:
+    # they must never drive or co-star in a layout.
+    eligible = {
+        t.track_id
+        for t in perception.tracks
+        if _track_width_frac(t, n, perception.width) >= cfg.min_track_width_frac
+    }
+
     block_decisions: list[LayoutSegment] = []
     for start in range(0, n, cfg.block_frames):
         end = min(start + cfg.block_frames, n)
-        stats = _block_stats(perception, start, end)
+        stats = {
+            tid: v
+            for tid, v in _block_stats(perception, start, end).items()
+            if tid in eligible
+        }
+        if not stats:
+            block_decisions.append(LayoutSegment(start, end, "solo", []))
+            continue
         ranked = sorted(stats.items(), key=lambda kv: kv[1][0], reverse=True)
         (tid1, (s1, p1)), rest = ranked[0], ranked[1:]
 
@@ -88,11 +141,20 @@ def plan_layout(
             block_decisions.append(LayoutSegment(start, end, "solo", []))
             continue
 
+        # Secondary must be genuinely present AND a different person: after a
+        # shot cut the tracker may re-assign the same face a new ID, so two
+        # heavily-overlapping boxes are one speaker duplicated, not a pair.
+        track_by_id = {t.track_id: t for t in perception.tracks}
         second = None
         for tid, (s2, p2) in rest:
-            if p2 >= cfg.min_presence:
-                second = (tid, s2)
-                break
+            if p2 < cfg.min_presence:
+                continue
+            if _pair_iou(
+                track_by_id[tid1], track_by_id[tid], n, start, end
+            ) > cfg.max_same_person_iou:
+                continue
+            second = (tid, s2)
+            break
 
         if second is not None and second[1] >= max(
             cfg.stack_min_score, cfg.stack_second_ratio * s1
