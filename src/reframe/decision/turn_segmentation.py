@@ -90,12 +90,14 @@ def _merge_short_turns(
         idx = track_ids.index(t.track_id)
         # Prefer merging into the neighbor whose track scores higher in the
         # short turn's range; otherwise merge into the longer neighbor.
-        if left and right:
+        if left is None:
+            target = shortest + 1
+        elif right is None:
+            target = shortest - 1
+        else:
             ls = scores[track_ids.index(left.track_id), t.start : t.end].mean()
             rs = scores[track_ids.index(right.track_id), t.start : t.end].mean()
             target = shortest - 1 if ls >= rs else shortest + 1
-        else:
-            target = 0 if right is None else 1
         if target == shortest - 1:
             turns[shortest - 1] = Turn(left.track_id, left.start, t.end)
         else:

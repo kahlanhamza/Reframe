@@ -252,3 +252,21 @@ def test_retargetvid_loader(tmp_path):
     s = loader.score_run("fixed", "1-3")
     assert s["n_videos"] == 1 and s["n_missing"] == 199
     assert s["mean_iou"] == 1.0
+
+
+def test_merge_short_turns_edge_positions():
+    from reframe.decision.turn_segmentation import _merge_short_turns
+    from reframe.types import Turn
+
+    for turns in (
+        [Turn(0, 0, 20), Turn(1, 20, 26), Turn(2, 26, 30)],  # shortest last
+        [Turn(0, 0, 4), Turn(1, 4, 24), Turn(2, 24, 30)],    # shortest first
+        [Turn(0, 0, 15), Turn(1, 15, 20), Turn(2, 20, 30)],  # shortest mid
+    ):
+        scores = np.zeros((3, 30))
+        for t in turns:
+            scores[t.track_id, t.start:t.end] = 0.9
+        out = _merge_short_turns(list(turns), 10, scores, [0, 1, 2], 3)
+        spans = [(t.track_id, t.start, t.end) for t in out]
+        assert spans == sorted(spans)
+        assert all(spans[i][2] == spans[i + 1][1] for i in range(len(spans) - 1))
