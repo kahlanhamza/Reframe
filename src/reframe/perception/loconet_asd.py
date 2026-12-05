@@ -91,7 +91,13 @@ def audio_samples_in_window(
 
 
 def decode_audio_16k(video_path: str | Path, sr: int = 16000) -> np.ndarray:
-    """Mono float32 waveform in [-1, 1] via ffmpeg; raises if ffmpeg missing."""
+    """Mono waveform at int16 scale via ffmpeg; raises if ffmpeg missing.
+
+    LoCoNet's training loader feeds raw int16 samples (straight from
+    scipy.io.wavfile) into the log-mel extractor, so the mel values here must
+    keep the same scale; normalizing to [-1, 1] shifts every bin by ~9 and
+    pushes the model out of distribution.
+    """
     proc = subprocess.run(
         ["ffmpeg", "-i", str(video_path), "-f", "s16le", "-ac", "1", "-ar", str(sr), "pipe:1"],
         capture_output=True,
@@ -100,8 +106,7 @@ def decode_audio_16k(video_path: str | Path, sr: int = 16000) -> np.ndarray:
         raise RuntimeError(
             f"ffmpeg audio decode failed for {video_path}: {proc.stderr[-400:]!r}"
         )
-    samples = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
-    return samples / 32768.0
+    return np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32)
 
 
 def log_mel_window(
