@@ -271,6 +271,37 @@ try:
             agree += 1
     print(f"argmax agreement LoCoNet vs LargestFace: {agree}/{tot} blocks")
 
+    # ---- multi-speaker layouts: solo / stacked split / pip ----
+    from reframe.decision.layout_planner import LayoutConfig, plan_layout
+    from reframe.render.layout_renderer import LayoutRenderConfig, render_layout
+
+    segs = plan_layout(perc, LayoutConfig())
+    (OUT / f"{vpath.stem}_layout.txt").write_text(
+        "\n".join(f"{s.start}\t{s.end}\t{s.mode}\t{','.join(map(str, s.tracks))}" for s in segs) + "\n")
+    print("\n===== layout segments =====")
+    for s in segs:
+        print(f"  {s.start/fps:6.1f}-{s.end/fps:6.1f}s: {s.mode} tracks={s.tracks}")
+    try:
+        render_layout(vpath, perc, segs, OUT / f"{vpath.stem}_layout_auto.mp4",
+                      fps=fps, cfg=LayoutRenderConfig())
+        print("layout render OK")
+    except Exception as e:
+        print("layout render failed:", e)
+
+    # forced-mode renders for side-by-side comparison
+    for mode in ("stack", "pip"):
+        forced = []
+        for s in segs:
+            tracks = s.tracks if len(s.tracks) >= 2 else                 [s.tracks[0] if s.tracks else None] + [t.track_id for t in perc.tracks if t.track_id != (s.tracks[0] if s.tracks else -1)][:1]
+            tracks = [t for t in tracks if t is not None][:2]
+            forced.append(type(s)(s.start, s.end, mode, tracks))
+        try:
+            render_layout(vpath, perc, forced, OUT / f"{vpath.stem}_layout_{mode}.mp4",
+                          fps=fps, cfg=LayoutRenderConfig())
+            print(f"forced {mode} render OK")
+        except Exception as e:
+            print(f"forced {mode} render failed:", e)
+
     # ---- plan + render 9:16 with both scorers ----
     H, W = perc.height, perc.width
     ratio = 9 / 16
