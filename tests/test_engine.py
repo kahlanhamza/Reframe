@@ -270,3 +270,29 @@ def test_merge_short_turns_edge_positions():
         spans = [(t.track_id, t.start, t.end) for t in out]
         assert spans == sorted(spans)
         assert all(spans[i][2] == spans[i + 1][1] for i in range(len(spans) - 1))
+
+
+def _gate_perception():
+    boxes = {f: (200.0, 100.0, 260.0, 180.0) for f in range(12)}
+    t = FaceTrack(track_id=0, boxes=boxes)
+    p = VideoPerception(video_id="g", fps=25, width=640, height=360, n_frames=12,
+                        shots=[Shot(0, 12)], tracks=[t])
+    p.speaker_scores = {0: np.full(12, 0.9)}
+    return p
+
+
+def test_planner_gates():
+    p = _gate_perception()
+    base = dict(target_ratio=1 / 3, fill_short_side=True)
+    crop = plan_crop_path(p, PathPlannerConfig(**base, max_tracks_for_follow=6))
+    assert crop.frames[0, 2] - crop.frames[0, 0] == 120
+    assert abs((crop.frames[0, 0] + crop.frames[0, 2]) / 2 - 230) < 15
+
+    sparse = _gate_perception()
+    sparse.tracks[0].boxes = {f: (200.0, 100.0, 260.0, 180.0) for f in range(3)}
+    center = plan_crop_path(sparse, PathPlannerConfig(**base, min_dominant_coverage=0.6))
+    assert abs((center.frames[0, 0] + center.frames[0, 2]) / 2 - 320) < 1
+
+    blended = plan_crop_path(p, PathPlannerConfig(**base, center_blend=0.5))
+    cx = (blended.frames[0, 0] + blended.frames[0, 2]) / 2
+    assert 260 < cx < 300

@@ -60,16 +60,23 @@ videos, and all 6 annotators). Validation: scoring the shipped
     git clone --depth 1 https://github.com/bmezaris/RetargetVid data/RetargetVid
     PYTHONPATH=src python3 scripts/eval_retargetvid.py --gen-center-crop
 
-Current leaderboard (200 videos):
+Full-corpus leaderboard (200 videos) and 30-video engine subset — the
+engine runs with `fill_short_side=True, min_dominant_coverage=0.6,
+max_tracks_for_follow=6`:
 
 | run            | 1:3 (portrait) | 3:1 (landscape) |
 |----------------|---------------:|----------------:|
 | smartvidcrop   | 49.9%          | 71.4%           |
 | center-crop    | 45.0%          | 75.4%           |
+| reframe-engine | 47.4% (30-vid) | 71.2% (30-vid)  |
 
-Reading: smart cropping earns its keep at narrow portrait ratios (+4.9 IoU
-over center-crop) and loses at landscape — exactly why the 9:16 wedge is
-the right target.
+Findings from the engine subset (30 DHF1K videos, same protocol):
+- face-following beats center-crop by +7-18 IoU on stable-speaker videos
+  (the product wedge), loses 20-30 on crowd scenes (170+ tracks)
+- shot-level gates (dominant-track coverage, track count) close most of
+  the crowd gap; static per-shot positions hurt (humans follow motion)
+- DHF1K is general scenery content; the speaker engine's fair fight is
+  talking-head verticals, where it is designed to dominate
 
 ## Baseline path (week 1)
 

@@ -42,6 +42,10 @@ class FaceTrack:
                 out[f] = (x1, y1, x2, y2)
         return out
 
+    def overlaps(self, start: int, end: int) -> bool:
+        """True if any of the track's frames fall inside [start, end)."""
+        return self.start < end and self.end >= start
+
 
 @dataclass
 class Shot:

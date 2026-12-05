@@ -39,6 +39,20 @@ class PathPlannerConfig:
     # are full-height 120x360, so only position is optimized). When False the
     # crop is zoomed to the speaker's face (production 9:16 behaviour).
     fill_short_side: bool = False
+    # Trust the speaker only when the dominant track covers at least this
+    # fraction of a shot's frames; otherwise the shot is center-cropped.
+    # 0.0 disables the gate.
+    min_dominant_coverage: float = 0.0
+    # Center-crop shots with more than this many tracks (crowds: face chasing
+    # hurts). 0 disables the gate.
+    max_tracks_for_follow: int = 0
+    # Hold a constant position per shot: the median center of the dominant
+    # track, instead of chasing it frame by frame.
+    static_dominant: bool = False
+    # Blend target centers toward the frame center: 1.0 follows faces fully,
+    # lower values regularize toward center (faces are biased anchors for
+    # wide crops). 1.0 keeps the original behaviour.
+    center_blend: float = 1.0
 
 
 def _shot_masks(perception: VideoPerception) -> tuple[list[tuple[int, int]], np.ndarray]:
@@ -96,7 +110,36 @@ def plan_crop_path(perception: VideoPerception, cfg: PathPlannerConfig | None = 
         if cfg.fill_short_side:
             sizes[f] = H if cfg.target_ratio <= 1.0 else min(W / cfg.target_ratio, H)
 
+    if cfg.center_blend != 1.0:
+        centers = cfg.center_blend * centers + (1.0 - cfg.center_blend) * np.array([W / 2.0, H / 2.0])
+
     spans, reset = _shot_masks(perception)
+
+    # Shot-level gates: crowds and low-coverage flapping fall back to center.
+    for start, end in spans:
+        if not (cfg.max_tracks_for_follow or cfg.min_dominant_coverage or cfg.static_dominant):
+            break
+        span_tracks = [t for t in perception.tracks if t.overlaps(start, end)]
+        if cfg.max_tracks_for_follow and len(span_tracks) > cfg.max_tracks_for_follow:
+            centers[start:end] = (W / 2.0, H / 2.0)
+            sizes[start:end] = _fill_size(H, W, cfg)
+            continue
+        if not span_tracks:
+            continue
+        dom = _dominant_track(span_tracks, perception.speaker_scores, start, end)
+        arr = dom.boxes_array(n)
+        covered = [f for f in range(start, end) if not np.isnan(arr[f]).any()]
+        if cfg.min_dominant_coverage and covered:
+            if len(covered) / (end - start) < cfg.min_dominant_coverage:
+                centers[start:end] = (W / 2.0, H / 2.0)
+                sizes[start:end] = _fill_size(H, W, cfg)
+                continue
+        if cfg.static_dominant and covered:
+            cxs = [(arr[f][0] + arr[f][2]) / 2.0 for f in covered]
+            cys = [(arr[f][1] + arr[f][3]) / 2.0 for f in covered]
+            mcx, mcy = float(np.median(cxs)), float(np.median(cys))
+            for f in range(start, end):
+                centers[f] = (mcx, mcy)
 
     # Smooth and constrain independently per shot (camera resets at cuts).
     path = np.zeros((n, 4), dtype=np.float64)
@@ -133,4 +176,39 @@ def _largest_face(boxes_by_track: dict[int, np.ndarray], f: int) -> np.ndarray |
         area = (b[2] - b[0]) * (b[3] - b[1])
         if area > best_area:
             best, best_area = b, area
+    return best
+
+
+def _fill_size(H: int, W: int, cfg: PathPlannerConfig) -> float:
+    """Crop height when falling back to a center shot under fill_short_side."""
+    if cfg.fill_short_side:
+        return float(H) if cfg.target_ratio <= 1.0 else min(W / cfg.target_ratio, H)
+    return float(H)
+
+
+def _dominant_track(
+    tracks: list,
+    speaker_scores: dict[int, np.ndarray],
+    start: int,
+    end: int,
+):
+    """The track with the highest speaker-score mass over the shot span.
+
+    Falls back to the largest total face area when no scores exist.
+    """
+    best, best_mass = None, -1.0
+    for t in tracks:
+        s = speaker_scores.get(t.track_id)
+        if s is not None and len(s):
+            mass = float(np.sum(s[start:end]))
+        else:
+            mass = -1.0
+        if mass < 0:
+            n_arr = t.boxes_array(end)
+            areas = np.where(np.isnan(n_arr[start:end]).any(axis=1), 0.0,
+                             (n_arr[start:end, 2] - n_arr[start:end, 0])
+                             * (n_arr[start:end, 3] - n_arr[start:end, 1]))
+            mass = float(areas.sum())
+        if mass > best_mass:
+            best, best_mass = t, mass
     return best
