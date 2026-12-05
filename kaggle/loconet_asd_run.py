@@ -86,7 +86,9 @@ try:
             for idx in range(1, 5):
                 if len(out) >= 3:
                     return out
-                cmd = [sys.executable, "-m", "yt_dlp", "-f", "bv*[height<=720]+ba/b[height<=720]",
+                cmd = [sys.executable, "-m", "yt_dlp",
+                       "--extractor-args", "youtube:player_client=android,web_safari",
+                       "-f", "bv*[height<=720]+ba/b[height<=720]",
                        "--download-sections", "*20-95", "--force-keyframes-at-cuts",
                        "--playlist-items", str(idx),
                        "-o", str(CLIPS / "yt_%(id)s.mp4"), q]
