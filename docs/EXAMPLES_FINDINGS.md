@@ -63,3 +63,22 @@ statue PiP card that the fixes remove):
 
 - `docs/examples/videos/buggy_stack_full.mp4`, `fixed_stack_full.mp4`
 - `docs/examples/videos/buggy_pip_full.mp4`, `fixed_pip_full.mp4`
+
+
+## Two-person junket-interview validation (Kaggle kernel v8)
+
+Real two-person interview (Batalon & Nicholson, 80s, 720p): 15 tracks,
+7 persistent, LoCoNet peak score 1.0, LoCoNet-vs-LargestFace argmax
+agreement only 17/40 blocks (ASD carries real signal, not face size).
+
+Videos (`docs/examples/videos/`):
+- `junket_vertical_loconet_vs_largestface.mp4` - LoCoNet crop (left) vs
+  largest-face crop (right), full 80s
+- `junket_layout_auto.mp4` - auto layout decisions (solo/pip/stack) driven
+  by LoCoNet scores
+- `junket_layout_stack.mp4`, `junket_layout_pip.mp4` - forced single-mode
+  renders
+
+Known issue to fix next: layout mode flapping (pip<->solo<->stack every
+1.7-3.3s around 7-33s) - the block decision needs inter-mode hysteresis,
+not just min-segment length.
