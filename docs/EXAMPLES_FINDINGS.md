@@ -49,3 +49,17 @@ defects**, all now fixed with regression tests:
   participant. No statue, no duplicate.
 - Real stack/PiP demos need a genuine two-person clip (podcast/interview
   excerpt); this news piece has none.
+
+## Video evidence (watch these)
+
+Side-by-side comparisons (left = buggy render from the original kernel run,
+right = fixed render, same 17-43s correspondent segment):
+
+- `docs/examples/videos/stack_before_after.mp4` - stacked split-screen
+- `docs/examples/videos/pip_before_after.mp4` - picture-in-picture
+
+Full-length renders (scrub the 0-17s opening to see the statue band /
+statue PiP card that the fixes remove):
+
+- `docs/examples/videos/buggy_stack_full.mp4`, `fixed_stack_full.mp4`
+- `docs/examples/videos/buggy_pip_full.mp4`, `fixed_pip_full.mp4`

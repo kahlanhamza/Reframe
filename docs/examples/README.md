@@ -12,6 +12,8 @@ the three 9:16 multi-speaker layouts:
 `track0_*` is from the opening anchor segment; `track3_*` is from the
 correspondent segment after the ~18s speaker handoff detected by LoCoNet.
 
+**Video evidence:** play `videos/stack_before_after.mp4` and `videos/pip_before_after.mp4` (buggy left, fixed right), or the full-length `videos/*_full.mp4` renders.
+
 **Important:** the original `track0_*`/`track3_*` stack/pip renders contain
 engine defects (a statue false positive as second speaker, the same anchor
 duplicated across bands, and up-to-41x digital zoom blur). Read
