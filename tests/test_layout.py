@@ -215,8 +215,9 @@ def test_same_person_new_id_after_cut_never_stacks():
     assert [s.tracks for s in segs] == [[0], [1]]
 
 
-def test_genuinely_distinct_speakers_still_stack():
-    """Sanity: the overlap guard must not kill real two-person interviews."""
+def test_genuinely_distinct_speakers_still_feature_together():
+    """Sanity: the overlap guard must not kill real two-person interviews.
+    Close speakers get a duo two-shot; both must be in the same segment."""
     n = 200
     # Track 1 is at a different position (left third vs middle)
     boxes1 = {f: (10.0, 100.0, 110.0, 200.0) for f in range(n)}
@@ -225,4 +226,75 @@ def test_genuinely_distinct_speakers_still_stack():
         (1, boxes1, np.ones(n) * 0.9),
     ])
     segs = plan_layout(p)
-    assert all(s.mode == "stack" and s.tracks == [0, 1] for s in segs)
+    assert all(s.mode == "duo" and s.tracks == [0, 1] for s in segs)
+
+
+# ---- duo (two-shot) layout ----
+
+def test_duo_for_side_by_side_speakers():
+    """Two people seated close together (junket-interview style) must get ONE
+    full-screen two-shot, not stacked bands or a shrunk card."""
+    n = 200
+    # faces 160px apart in a 1280x720 frame -> union 260px wide, fits 9:16
+    left = {f: (300.0, 300.0, 400.0, 400.0) for f in range(n)}
+    right = {f: (460.0, 300.0, 560.0, 400.0) for f in range(n)}
+    p = _perception(n, [
+        (0, left, np.ones(n)),
+        (1, right, np.ones(n) * 0.9),
+    ])
+    segs = plan_layout(p)
+    assert segs, "expected segments"
+    assert all(s.mode == "duo" and s.tracks == [0, 1] for s in segs), \
+        f"got {[(s.mode, s.tracks) for s in segs]}"
+
+
+def test_stack_when_too_far_apart_for_duo():
+    """Speakers far apart can never share a vertical crop -> stack instead."""
+    n = 200
+    left = {f: (40.0, 300.0, 140.0, 400.0) for f in range(n)}
+    right = {f: (1100.0, 300.0, 1200.0, 400.0) for f in range(n)}
+    p = _perception(n, [
+        (0, left, np.ones(n)),
+        (1, right, np.ones(n) * 0.9),
+    ])
+    segs = plan_layout(p)
+    assert all(s.mode == "stack" for s in segs), \
+        f"got {[(s.mode, s.tracks) for s in segs]}"
+
+
+def test_duo_renders_full_frame_with_both(tmp_path):
+    """Renderer duo mode must produce a full-screen crop containing both faces."""
+    cv2 = pytest.importorskip("cv2")
+    from reframe.render.layout_renderer import LayoutRenderConfig, render_layout
+    from reframe.decision.layout_planner import LayoutSegment
+
+    n = 30
+    src = tmp_path / "in.avi"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"MJPG"), 10, (128, 72))
+    assert w.isOpened()
+    for i in range(n):
+        frame = np.full((72, 128, 3), 30, np.uint8)
+        frame[36:60, 40:56] = (0, 0, 255)    # "person A" region (left-center)
+        frame[36:60, 70:86] = (0, 255, 0)    # "person B" region (right-center)
+        w.write(frame)
+    w.release()
+
+    a = {f: (40.0, 36.0, 56.0, 60.0) for f in range(n)}
+    b = {f: (70.0, 36.0, 86.0, 60.0) for f in range(n)}
+    p = VideoPerception(video_id="v", fps=10.0, width=128, height=72,
+                        n_frames=n, shots=[Shot(0, n)],
+                        tracks=[FaceTrack(track_id=0, boxes=a),
+                                FaceTrack(track_id=1, boxes=b)],
+                        speaker_scores={0: np.ones(n), 1: np.ones(n) * 0.9})
+    segs = [LayoutSegment(0, n, "duo", [0, 1])]
+    cfg = LayoutRenderConfig(out_w=108, out_h=192, max_upscale=2.0)
+    out = render_layout(src, p, segs, tmp_path / "out.avi", fps=10.0, cfg=cfg)
+    assert out.exists()
+    cap = cv2.VideoCapture(str(out))
+    ok, img = cap.read()
+    cap.release()
+    assert ok
+    # both colour regions must survive the crop (both people in frame)
+    has_red = ((img[:, :, 2].astype(int) - img[:, :, 1]) > 60).any()
+    has_green = ((img[:, :, 1].astype(int) - img[:, :, 2]) > 60).any()
+    assert has_red and has_green, "duo crop lost one of the two speakers"

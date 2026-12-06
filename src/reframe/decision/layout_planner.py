@@ -3,6 +3,8 @@
 Decides, per time segment, how to present the speakers on a vertical canvas:
 
 - ``solo``: active-speaker auto-crop, full screen (existing planner output).
+- ``duo``: both speakers in ONE full-screen 9:16 crop (two-shot, for people
+  seated side by side -- the producer-grade choice when it fits).
 - ``stack``: two stacked bands, one per speaker (remote-interview / debate
   style, for cross-talk or rapid turn-taking).
 - ``pip``: primary speaker full-screen with the secondary speaker as a small
@@ -26,7 +28,7 @@ class LayoutSegment:
     """Half-open frame range [start, end) rendered with one layout."""
     start: int
     end: int
-    mode: str  # "solo" | "stack" | "pip"
+    mode: str  # "solo" | "duo" | "stack" | "pip"
     tracks: list[int] = field(default_factory=list)  # tracks[0] is primary
 
 
@@ -56,6 +58,11 @@ class LayoutConfig:
     # Two tracks whose boxes overlap more than this mean IoU over a block are
     # the SAME person (identity switch after a cut), never two speakers.
     max_same_person_iou: float = 0.3
+    # Horizontal padding around the combined two-shot box (fraction of the
+    # union width) when testing whether a duo crop fits.
+    duo_pad: float = 0.5
+    # Preferred face height inside a duo crop (fraction of crop height).
+    duo_face_frac: float = 0.5
 
 
 def _track_width_frac(track: object, n: int, frame_width: int) -> float:
@@ -87,6 +94,35 @@ def _pair_iou(
     union = (ax2 - ax1) * (ay2 - ay1) + (bx2 - bx1) * (by2 - by1) - inter
     union = np.maximum(union, 1e-6)
     return float((inter / union).mean())
+
+
+def _duo_fits(
+    track_a: object, track_b: object, n: int, start: int, end: int,
+    frame_w: int, frame_h: int, cfg: LayoutConfig,
+) -> bool:
+    """True when both speakers fit inside one 9:16 two-shot crop.
+
+    The union of the two faces (plus padding) defines the crop width; the
+    resulting crop height must stay inside the frame, and the union width
+    must not exceed the frame width (people too far apart can never share
+    a vertical crop)."""
+    a = track_a.boxes_array(n)[start:end]
+    b = track_b.boxes_array(n)[start:end]
+    ok = (~np.isnan(a).any(axis=1)) & (~np.isnan(b).any(axis=1))
+    if not ok.any():
+        return False
+    ux1 = np.minimum(a[ok, 0], b[ok, 0])
+    uy1 = np.minimum(a[ok, 1], b[ok, 1])
+    ux2 = np.maximum(a[ok, 2], b[ok, 2])
+    uy2 = np.maximum(a[ok, 3], b[ok, 3])
+    union_w = float(np.median(ux2 - ux1))
+    union_h = float(np.median(uy2 - uy1))
+    needed_w = union_w * (1.0 + cfg.duo_pad)
+    if needed_w > frame_w:
+        return False
+    # crop height from width, but never tighter than face_target coverage
+    crop_h = max(needed_w / (9.0 / 16.0), union_h / cfg.duo_face_frac)
+    return crop_h <= frame_h * 0.98
 
 
 def _block_stats(
@@ -156,7 +192,16 @@ def plan_layout(
             second = (tid, s2)
             break
 
-        if second is not None and second[1] >= max(
+        if second is not None and _duo_fits(
+            track_by_id[tid1], track_by_id[second[0]], n, start, end,
+            perception.width, perception.height, cfg,
+        ):
+            # Two people seated side by side: keep BOTH in one full-screen
+            # two-shot instead of splitting bands or shrinking a card.
+            block_decisions.append(
+                LayoutSegment(start, end, "duo", [tid1, second[0]])
+            )
+        elif second is not None and second[1] >= max(
             cfg.stack_min_score, cfg.stack_second_ratio * s1
         ):
             block_decisions.append(

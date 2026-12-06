@@ -51,6 +51,44 @@ class LayoutRenderConfig:
     max_upscale: float = 4.0
 
 
+def _combined_track(p: VideoPerception, tids: list[int]) -> object:
+    """Virtual FaceTrack covering the union of two tracks (duo two-shot).
+
+    Where only one of the two is present, follow that one; where neither is
+    present the frame is missing and the planner falls back per frame."""
+    from ..types import FaceTrack
+
+    n = p.n_frames
+    arrs = [next(t for t in p.tracks if t.track_id == tid).boxes_array(n)
+            for tid in tids[:2]]
+    boxes: dict[int, tuple[float, float, float, float]] = {}
+    for f in range(n):
+        present = [a[f] for a in arrs if not np.isnan(a[f]).any()]
+        if not present:
+            continue
+        x1 = min(b[0] for b in present)
+        y1 = min(b[1] for b in present)
+        x2 = max(b[2] for b in present)
+        y2 = max(b[3] for b in present)
+        boxes[f] = (float(x1), float(y1), float(x2), float(y2))
+    return FaceTrack(track_id=-1, boxes=boxes)
+
+
+def _plan_duo_path(
+    p: VideoPerception, tids: list[int], ratio: float, min_crop_px: int = 0
+) -> CropPath:
+    from ..types import VideoPerception as _VP, Shot
+    from ..decision.path_planner import PathPlannerConfig, plan_crop_path
+
+    combo = _combined_track(p, tids)
+    sub = _VP(video_id=p.video_id, fps=p.fps, width=p.width, height=p.height,
+              n_frames=p.n_frames, shots=[Shot(0, p.n_frames)], tracks=[combo],
+              speaker_scores={-1: np.ones(p.n_frames, dtype=np.float64)})
+    cfg = PathPlannerConfig(target_ratio=ratio, min_crop_frac=0.30,
+                            face_target_frac=0.5, min_crop_px=min_crop_px)
+    return plan_crop_path(sub, cfg)
+
+
 def perception_for_track(p: VideoPerception, track_id: int) -> VideoPerception:
     """Single-track clone whose speaker is always `track_id` (for band paths)."""
     from copy import copy
@@ -148,10 +186,17 @@ def render_layout(
 
     # One crop path per (track, aspect) actually used by the segments.
     needed: dict[tuple[int, float], CropPath] = {}
+    duo_paths: dict[tuple[int, int], CropPath] = {}
     for seg in segments:
         if seg.mode == "solo":
             for tid in seg.tracks:
                 needed.setdefault((tid, main_ratio), None)
+        elif seg.mode == "duo":
+            key = (seg.tracks[0], seg.tracks[1])
+            if key not in duo_paths:
+                duo_paths[key] = _plan_duo_path(
+                    perception, list(key), main_ratio,
+                    int(cfg.out_h / cfg.max_upscale))
         elif seg.mode == "stack":
             for tid in seg.tracks:
                 needed.setdefault((tid, band_ratio), None)
@@ -195,6 +240,14 @@ def render_layout(
         if seg.mode == "solo":
             if seg.tracks and (seg.tracks[0], main_ratio) in paths:
                 crop = _crop_at(paths[(seg.tracks[0], main_ratio)], f, frame)
+                canvas = cv2.resize(crop, (cfg.out_w, cfg.out_h))
+            else:
+                canvas = _resize_cover(frame, cfg.out_w, cfg.out_h)
+
+        elif seg.mode == "duo":
+            key = (seg.tracks[0], seg.tracks[1])
+            if key in duo_paths:
+                crop = _crop_at(duo_paths[key], f, frame)
                 canvas = cv2.resize(crop, (cfg.out_w, cfg.out_h))
             else:
                 canvas = _resize_cover(frame, cfg.out_w, cfg.out_h)
