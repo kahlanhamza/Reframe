@@ -165,7 +165,31 @@ try:
                 print("archive fail:", ident)
         return out
 
-    candidates = yt_candidates()
+    def pinned_candidates():
+        """Real TWO-person interview: junket seating, side by side, real
+        turn-taking between Batalon & Nicholson (47MB h.264 on archive.org)."""
+        import urllib.request
+        dest = CLIPS / "ia_two_person_junket.mp4"
+        if not (dest.is_file() and dest.stat().st_size > 100_000):
+            dl = "https://archive.org/download/youtube-ft6IXLDUa0g/ft6IXLDUa0g.ia.mp4"
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", dl, "-t", "80",
+                   "-c:v", "libx264", "-preset", "veryfast",
+                   "-vf", "scale='min(720,iw)':-2", "-c:a", "aac", str(dest)]
+            try:
+                subprocess.run(cmd, capture_output=True, text=True, timeout=480)
+            except subprocess.TimeoutExpired:
+                dest.unlink(missing_ok=True)
+                print("pinned clip download timeout")
+                return []
+        if dest.is_file() and dest.stat().st_size > 100_000:
+            print("pinned two-person clip ok:", dest.stat().st_size // 1024, "KB")
+            return [dest]
+        print("pinned clip failed")
+        return []
+
+    candidates = pinned_candidates()
+    if not candidates:
+        candidates = yt_candidates()
     if not candidates:
         print("yt-dlp produced nothing; falling back to archive.org")
         candidates = archive_candidates()
