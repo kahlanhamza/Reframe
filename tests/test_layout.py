@@ -8,7 +8,7 @@ from reframe.decision.layout_planner import (
     plan_layout,
 )
 from reframe.render.layout_renderer import band_rects, pip_rect, LayoutRenderConfig
-from reframe.types import FaceTrack, Shot, VideoPerception
+from reframe.types import CropPath, FaceTrack, Shot, VideoPerception
 
 
 def _perception(n, tracks_scores):
@@ -298,3 +298,69 @@ def test_duo_renders_full_frame_with_both(tmp_path):
     has_red = ((img[:, :, 2].astype(int) - img[:, :, 1]) > 60).any()
     has_green = ((img[:, :, 1].astype(int) - img[:, :, 2]) > 60).any()
     assert has_red and has_green, "duo crop lost one of the two speakers"
+
+
+# ---- hysteresis + sub-pixel rendering ----
+
+def test_mode_hysteresis_stops_flapping():
+    """Alternating pip/solo blocks must hold the current mode; a mode wins
+    only after mode_switch_blocks consecutive blocks."""
+    n = 300
+    # secondary speaks 0.2 (pip range) in a single block, then quiet, then
+    # 0.2 in one block, quiet, then 0.2 for TWO consecutive blocks.
+    sec = np.zeros(n)
+    sec[0:50] = 0.2       # block 0: pip candidate (held, not committed)
+    sec[100:150] = 0.2    # block 2: pip candidate again
+    sec[200:300] = 0.2    # blocks 4+5: two consecutive -> commits
+    p = _perception(n, [
+        (0, _boxes_span(n, range(n), x=100.0), np.ones(n)),
+        (1, _boxes_span(n, range(n), x=600.0), sec),
+    ])
+    cfg = LayoutConfig(block_frames=50, min_segment_frames=0, mode_switch_blocks=2)
+    segs = plan_layout(p, cfg)
+    modes = [(s.mode, s.start, s.end) for s in segs]
+    assert modes[0][0] == "solo" and modes[0][1] == 0, modes
+    # the isolated pip blocks were absorbed into the solo hold
+    assert modes[0][2] >= 250, modes
+    assert all(m[0] == "pip" for m in modes[1:]), modes
+
+
+def test_subpixel_warp_renders_content():
+    """_warp_crop with a fractional rect must keep both colour regions and
+    match the integer crop closely (sub-pixel, not a different framing)."""
+    cv2 = pytest.importorskip("cv2")
+    from reframe.render.layout_renderer import _warp_crop
+
+    frame = np.zeros((72, 128, 3), np.uint8)
+    frame[20:50, 40:80] = (0, 0, 255)
+    out = _warp_crop(frame, 39.5, 19.5, 80.5, 50.5, 82, 62)
+    assert out.shape == (62, 82, 3)
+    # the red region must be present, roughly filling the warp output
+    red = ((out[:, :, 2].astype(int) - out[:, :, 1]) > 60).mean()
+    assert red > 0.5
+    # compare with integer-crop-then-resize: mean abs diff must be small
+    ref = cv2.resize(frame[20:50, 40:80], (82, 62))
+    # content shifted by ~0.5px; borders differ but interior must align
+    d = np.abs(out[8:-8, 8:-8].astype(float) - ref[8:-8, 8:-8].astype(float)).mean()
+    assert d < 12.0, d
+
+
+def test_render_frames_cv2_fractional_paths(tmp_path):
+    """The full-screen renderer must accept fractional crop rects."""
+    cv2 = pytest.importorskip("cv2")
+    from reframe.render.crop_renderer import render_frames_cv2
+
+    src = tmp_path / "in.avi"
+    w = cv2.VideoWriter(str(src), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+    assert w.isOpened()
+    for i in range(6):
+        frame = np.full((48, 64, 3), 50, np.uint8)
+        frame[10:38, 20:44] = (0, 0, 255)
+        w.write(frame)
+    w.release()
+    # fractional path: w/h drift by 0.5px per frame
+    frames = np.stack([np.array([8.0 + 0.1 * k, 4.0, 40.0 + 0.1 * k, 28.0])
+                       for k in range(6)])
+    crop = CropPath(frames=frames, target_w=32, target_h=24)
+    out = render_frames_cv2(src, crop, tmp_path / "out.avi", fps=10.0)
+    assert out.exists() and out.stat().st_size > 0

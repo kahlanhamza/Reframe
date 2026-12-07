@@ -82,3 +82,16 @@ Videos (`docs/examples/videos/`):
 Known issue to fix next: layout mode flapping (pip<->solo<->stack every
 1.7-3.3s around 7-33s) - the block decision needs inter-mode hysteresis,
 not just min-segment length.
+
+## Flapping fix + sub-pixel rendering (FIXED)
+
+- `LayoutConfig.mode_switch_blocks = 2`: a new non-solo mode must win two
+  consecutive blocks before switching; solo remains the instant safe
+  default; score dips extend the speaker's solo segment instead of ending
+  it. Junket clip: 20 flapping segments -> 16 clean ones, the 7-20s
+  pip/solo/stack ping-pong is now a plain solo->solo speaker handoff.
+- `_warp_crop` / fractional `render_frames_cv2`: sub-pixel bilinear warp in
+  one resample (crop + scale fused), removing integer-pixel crop snapping
+  jitter and double interpolation.
+- 47 tests passing. See `junket_layout_auto_before_after_hysteresis.mp4`
+  (left = Kaggle run before, right = locally re-rendered after).

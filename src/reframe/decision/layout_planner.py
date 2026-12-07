@@ -63,6 +63,10 @@ class LayoutConfig:
     duo_pad: float = 0.5
     # Preferred face height inside a duo crop (fraction of crop height).
     duo_face_frac: float = 0.5
+    # A NEW mode must win this many consecutive blocks before the layout
+    # switches (hysteresis): prevents pip->solo->stack->pip flapping when a
+    # speaker's score mass hovers around the decision thresholds.
+    mode_switch_blocks: int = 2
 
 
 def _track_width_frac(track: object, n: int, frame_width: int) -> float:
@@ -213,6 +217,56 @@ def plan_layout(
             )
         else:
             block_decisions.append(LayoutSegment(start, end, "solo", [tid1]))
+
+    # Mode hysteresis: a NEW non-solo mode must win `mode_switch_blocks`
+    # consecutive blocks before we switch (pip<->stack<->duo flapping).
+    # solo is the safe default and commits immediately; within solo, an
+    # empty-solo block (score dip) extends the speaker's segment instead of
+    # ending it, and track handoffs still split segments (a speaker change
+    # is a real event, not a flap).
+    stabilized: list[LayoutSegment] = []
+    pending_mode: str | None = None
+    pending_count = 0
+
+    def _commit(seg: LayoutSegment) -> None:
+        stabilized.append(LayoutSegment(seg.start, seg.end, seg.mode,
+                                        list(seg.tracks)))
+
+    for seg in block_decisions:
+        cur = stabilized[-1] if stabilized else None
+        # 1) Same mode as the current visual: extend; split only on a real
+        #    track handoff; score dips keep following the speaker.
+        if cur is not None and seg.mode == cur.mode:
+            if seg.tracks == cur.tracks:
+                cur.end = seg.end
+            elif seg.mode == "solo" and (not seg.tracks or not cur.tracks):
+                cur.end = seg.end
+                if not cur.tracks and seg.tracks:
+                    cur.tracks = list(seg.tracks)
+            else:
+                _commit(seg)
+            pending_mode, pending_count = None, 0
+            continue
+        # 2) Different mode: solo commits immediately (safe default);
+        #    others must win mode_switch_blocks consecutive blocks.
+        if seg.mode == "solo":
+            _commit(seg)
+            pending_mode, pending_count = None, 0
+            continue
+        if seg.mode == pending_mode:
+            pending_count += 1
+        else:
+            pending_mode, pending_count = seg.mode, 1
+        if pending_count >= cfg.mode_switch_blocks:
+            _commit(seg)
+            pending_mode, pending_count = None, 0
+        else:
+            # Hold the current visual for this block.
+            if cur is None:
+                stabilized.append(LayoutSegment(seg.start, seg.end, "solo", []))
+            else:
+                cur.end = seg.end
+    block_decisions = stabilized
 
     merged: list[LayoutSegment] = []
     for seg in block_decisions:

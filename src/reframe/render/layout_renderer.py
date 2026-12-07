@@ -159,6 +159,27 @@ def _crop_at(path: CropPath, f: int, frame: np.ndarray) -> np.ndarray:
     return frame[y1:y2, x1:x2]
 
 
+def _warp_crop(
+    frame: np.ndarray, x1: float, y1: float, x2: float, y2: float,
+    out_w: int, out_h: int,
+) -> np.ndarray:
+    """Sub-pixel crop + scale in ONE resample (no double interpolation).
+
+    Maps the fractional source rect straight onto the output rect with a
+    bilinear warp; border replication keeps out-of-frame edges clean. This
+    removes the integer-pixel snapping jitter of crop-then-resize."""
+    H, W = frame.shape[:2]
+    x1 = float(np.clip(x1, 0.0, max(W - 1, 0.0)))
+    y1 = float(np.clip(y1, 0.0, max(H - 1, 0.0)))
+    x2 = float(np.clip(x2, x1 + 1.0, float(W)))
+    y2 = float(np.clip(y2, y1 + 1.0, float(H)))
+    sx = out_w / (x2 - x1)
+    sy = out_h / (y2 - y1)
+    M = np.array([[sx, 0.0, -x1 * sx], [0.0, sy, -y1 * sy]], dtype=np.float32)
+    return cv2.warpAffine(frame, M, (out_w, out_h),
+                          flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 def render_layout(
     video_path: str | Path,
     perception: VideoPerception,
@@ -239,16 +260,16 @@ def render_layout(
 
         if seg.mode == "solo":
             if seg.tracks and (seg.tracks[0], main_ratio) in paths:
-                crop = _crop_at(paths[(seg.tracks[0], main_ratio)], f, frame)
-                canvas = cv2.resize(crop, (cfg.out_w, cfg.out_h))
+                x1, y1, x2, y2 = paths[(seg.tracks[0], main_ratio)].frames[f]
+                canvas = _warp_crop(frame, x1, y1, x2, y2, cfg.out_w, cfg.out_h)
             else:
                 canvas = _resize_cover(frame, cfg.out_w, cfg.out_h)
 
         elif seg.mode == "duo":
             key = (seg.tracks[0], seg.tracks[1])
             if key in duo_paths:
-                crop = _crop_at(duo_paths[key], f, frame)
-                canvas = cv2.resize(crop, (cfg.out_w, cfg.out_h))
+                x1, y1, x2, y2 = duo_paths[key].frames[f]
+                canvas = _warp_crop(frame, x1, y1, x2, y2, cfg.out_w, cfg.out_h)
             else:
                 canvas = _resize_cover(frame, cfg.out_w, cfg.out_h)
 
@@ -260,8 +281,8 @@ def render_layout(
             for i, tid in enumerate(seg.tracks[:2]):
                 x, y, w, h = bands[i]
                 if presence.get(tid, np.zeros(n, bool))[f]:
-                    band = cv2.resize(
-                        _crop_at(paths[(tid, band_ratio)], f, frame), (w, h))
+                    bx1, by1, bx2, by2 = paths[(tid, band_ratio)].frames[f]
+                    band = _warp_crop(frame, bx1, by1, bx2, by2, w, h)
                     last_band[tid] = band
                     last_seen[tid] = f
                 elif tid in last_band and f - last_seen.get(tid, 0) <= cfg.freeze_max_frames:
@@ -277,8 +298,8 @@ def render_layout(
                 tid2 = seg.tracks[1]
                 x, y, w, h = pip_x, pip_y, pip_w, pip_h
                 if presence.get(tid2, np.zeros(n, bool))[f]:
-                    card = cv2.resize(
-                        _crop_at(paths[(tid2, pip_w / pip_h)], f, frame), (w, h))
+                    cx1, cy1, cx2, cy2 = paths[(tid2, pip_w / pip_h)].frames[f]
+                    card = _warp_crop(frame, cx1, cy1, cx2, cy2, w, h)
                     last_pip = card
                     last_pip_seen = f
                 elif last_pip is not None and f - last_pip_seen <= cfg.freeze_max_frames:

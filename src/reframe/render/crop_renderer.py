@@ -92,19 +92,35 @@ def render_frames_cv2(
 
     frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     frame_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    # Fractional crop rects (the planner emits sub-pixel paths): render each
+    # window with ONE bilinear warp (sub-pixel crop + scale, no snapping).
+    frac = crop.frames if crop.frames.dtype.kind == "f" else None
     i = 0
     while True:
         ok, frame = cap.read()
         if not ok or i >= len(windows):
             break
         x, y, w, h = windows[i]
-        x0 = min(max(x, 0), frame_w - 1)
-        y0 = min(max(y, 0), frame_h - 1)
-        x1 = min(max(x + w, x0 + 1), frame_w)
-        y1 = min(max(y + h, y0 + 1), frame_h)
-        tile = frame[y0:y1, x0:x1]
-        if tile.shape[1] != out_w or tile.shape[0] != out_h:
-            tile = cv2.resize(tile, (out_w, out_h), interpolation=cv2.INTER_AREA)
+        if frac is not None:
+            fx1, fy1, fx2, fy2 = crop.frames[i]
+            fx1 = min(max(fx1, 0.0), float(frame_w - 1))
+            fy1 = min(max(fy1, 0.0), float(frame_h - 1))
+            fx2 = min(max(fx2, fx1 + 1.0), float(frame_w))
+            fy2 = min(max(fy2, fy1 + 1.0), float(frame_h))
+            sx, sy = out_w / (fx2 - fx1), out_h / (fy2 - fy1)
+            M = np.array([[sx, 0.0, -fx1 * sx], [0.0, sy, -fy1 * sy]],
+                         dtype=np.float32)
+            tile = cv2.warpAffine(frame, M, (out_w, out_h),
+                                  flags=cv2.INTER_LINEAR,
+                                  borderMode=cv2.BORDER_REPLICATE)
+        else:
+            x0 = min(max(x, 0), frame_w - 1)
+            y0 = min(max(y, 0), frame_h - 1)
+            x1 = min(max(x + w, x0 + 1), frame_w)
+            y1 = min(max(y + h, y0 + 1), frame_h)
+            tile = frame[y0:y1, x0:x1]
+            if tile.shape[1] != out_w or tile.shape[0] != out_h:
+                tile = cv2.resize(tile, (out_w, out_h), interpolation=cv2.INTER_AREA)
         writer.write(tile)
         i += 1
     cap.release()
