@@ -6,6 +6,22 @@ state of the art: AutoFlip-style shot-buffered planning, LoCoNet-class
 active-speaker detection, and a rules/optimization decision layer (the part
 that actually wins quality).
 
+## One command: video in, 9:16 short with audio out
+
+```bash
+pip install -e .   # or PYTHONPATH=src
+python -m reframe.cli input.mp4 -o vertical.mp4
+```
+
+Detection + active-speaker scoring run once and are cached to
+`<input>_perception.npz`; every re-render after that is CPU-only and takes
+seconds. Output is 1080x1920 H.264 with the original audio muxed back in.
+Options: `--perception cache.npz`, `--width`, `--height`.
+
+End-to-end result on a real 80s two-person junket interview (720p):
+`docs/examples/videos/junket_final_1080x1920.mp4` — auto solo/stack/pip
+layouts driven by LoCoNet ASD, sub-pixel crops, original sound.
+
 ## Architecture (4 Kaggle stages)
 
 ```
